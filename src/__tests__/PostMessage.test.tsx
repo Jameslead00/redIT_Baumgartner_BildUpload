@@ -84,6 +84,59 @@ describe('postMessageToChannel', () => {
     expect(body.body.content).toContain('Hello');
   });
 
+  test('includes escaped original, German translation and disclaimer with mentions only once', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = mockFetch;
+    await postMessageToChannel('token', 'team', 'channel', '<bonjour>\nMerci', [], [],
+      [{ id: 'user', displayName: 'Anna' }], {
+        translation: { sourceLanguage: 'fr', germanText: '<Hallo>\nDanke' },
+      });
+    const payload = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(payload.body.content).toContain('&lt;bonjour&gt;<br>Merci');
+    expect(payload.body.content).toContain('&lt;Hallo&gt;<br>Danke');
+    expect(payload.body.content).toContain('Automatisch mit KI übersetzt');
+    expect(payload.body.content.match(/<at /g)).toHaveLength(1);
+    expect(payload.mentions).toHaveLength(1);
+  });
+
+  test('does not add a disclaimer or duplicate text for German originals', async () => {
+    const mockFetch = jest.fn().mockResolvedValue({ ok: true });
+    global.fetch = mockFetch;
+    await postMessageToChannel('token', 'team', 'channel', 'Hallo', [], [], [], {
+      translation: { sourceLanguage: 'de', germanText: null },
+    });
+    const content = JSON.parse(mockFetch.mock.calls[0][1].body).body.content;
+    expect(content.match(/Hallo/g)).toHaveLength(1);
+    expect(content).not.toContain('KI-Übersetzung');
+  });
+
+  test('quality mirror reuses the supplied German translation', async () => {
+    const mockFetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ value: [{ id: 'general', displayName: 'General' }] }) })
+      .mockResolvedValueOnce({ ok: true });
+    global.fetch = mockFetch;
+    await postMessageToQualityTeamMirror('token', 'Bonjour', [], [], [], {
+      translation: { sourceLanguage: 'fr', germanText: 'Hallo' },
+    });
+    const content = JSON.parse(mockFetch.mock.calls[1][1].body).body.content;
+    expect(content).toContain('Bonjour');
+    expect(content).toContain('Hallo');
+    expect(content).toContain('Automatisch mit KI übersetzt');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('persists delivery intent only after payload preparation and before submitting', async () => {
+    const events: string[] = [];
+    global.fetch = jest.fn().mockImplementation(async () => {
+      events.push('send');
+      return { ok: true };
+    });
+    await postMessageToChannel('token', 'team', 'channel', 'Bonjour', [], [], [], {
+      onBeforeSend: async () => { events.push('persist'); },
+    });
+    expect(events).toEqual(['persist', 'send']);
+  });
+
   test('does not mirror to the quality team when the post is already in that team', () => {
     expect(shouldMirrorToQualityTeam(QUALITY_TEAM_ID, true)).toBe(false);
     expect(shouldMirrorToQualityTeam('other-team', true)).toBe(true);

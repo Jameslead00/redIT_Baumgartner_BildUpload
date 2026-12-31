@@ -20,6 +20,8 @@ jest.mock('../ui-components/PostMessage', () => ({
   QUALITY_TEAM_ID: '21e376dd-06ad-4b61-8cf8-37aa8a0cb9fa',
 }));
 import { postMessageToChannel } from '../ui-components/PostMessage';
+jest.mock('../utils/translation', () => ({ translateToGerman: jest.fn() }));
+import { translateToGerman } from '../utils/translation';
 
 // Mock ChannelsList child to avoid heavy operations; just render a placeholder
 jest.mock("../ui-components/ChannelsList", () => {
@@ -103,6 +105,7 @@ jest.mock("../db", () => {
       posts: {
         toArray: jest.fn().mockResolvedValue([]),
         add: jest.fn().mockResolvedValue(1),
+        update: jest.fn().mockResolvedValue(1),
         delete: jest.fn().mockResolvedValue(undefined),
       },
       images: {
@@ -534,6 +537,10 @@ describe("TeamsList component", () => {
     await userEvent.type(input, 'Team One');
     await userEvent.keyboard('{ArrowDown}{Enter}');
 
+    const checkbox = await screen.findByRole('checkbox', { name: 'Text ins Deutsche übersetzen' });
+    expect(checkbox).not.toBeChecked();
+    await userEvent.click(checkbox);
+
     let props = (global as any).__lastChannelsListProps;
     expect(props).toBeDefined();
     const { act } = require('@testing-library/react');
@@ -549,8 +556,9 @@ describe("TeamsList component", () => {
     });
 
     await waitFor(() => {
-      expect(dbModule.db.posts.add).toHaveBeenCalled();
+      expect(dbModule.db.posts.add).toHaveBeenCalledWith(expect.objectContaining({ translateToGerman: true }));
     });
+    expect(translateToGerman).not.toHaveBeenCalled();
     
     Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
   });
@@ -861,7 +869,7 @@ describe("TeamsList component", () => {
       text: 'Offline with missing folder',
       imageUrls: [] as string[],
       timestamp: Date.now(),
-      mentions: [],
+      mentions: [] as Array<{ id: string; displayName: string }>,
       subFolder: ''
     }];
 
@@ -952,7 +960,7 @@ describe("TeamsList component", () => {
       text: 'Offline conflict',
       imageUrls: [] as string[],
       timestamp: Date.now(),
-      mentions: [],
+      mentions: [] as Array<{ id: string; displayName: string }>,
       subFolder: ''
     }];
 
@@ -1145,7 +1153,7 @@ describe("TeamsList component", () => {
     }, { timeout: 3000 });
   });
 
-  test('syncPost writes Error AppLog and rethrows when folder check fails', async () => {
+  test('syncPost writes Error AppLog and retains the draft when folder check fails', async () => {
     const dbModule = require('../db');
     jest.clearAllMocks();
 
@@ -1200,9 +1208,10 @@ describe("TeamsList component", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     props = (global as any).__lastChannelsListProps;
-    await expect(
-      props.onSaveOffline([new File(['a'], 'a.png', { type: 'image/png' })], '')
-    ).rejects.toThrow(/Failed to check folder existence/);
+    await act(async () => {
+      await props.onSaveOffline([new File(['a'], 'a.png', { type: 'image/png' })], '');
+    });
+    expect(screen.getByRole('button', { name: /Gespeicherte Beiträge erneut senden/ })).toBeInTheDocument();
 
     const logCalls = ((global as any).fetch as jest.Mock).mock.calls.filter((call: any[]) => {
       const url = call[0] as string;
@@ -1219,7 +1228,7 @@ describe("TeamsList component", () => {
     expect(dbModule.db.posts.delete).not.toHaveBeenCalledWith(888);
   });
 
-  test('syncPost logs AppLog-write failure separately and still rethrows original error', async () => {
+  test('syncPost logs AppLog-write failure separately and displays the original error', async () => {
     const dbModule = require('../db');
     jest.clearAllMocks();
 
@@ -1274,9 +1283,10 @@ describe("TeamsList component", () => {
     await new Promise((r) => setTimeout(r, 0));
 
     props = (global as any).__lastChannelsListProps;
-    await expect(
-      props.onSaveOffline([new File(['a'], 'a.png', { type: 'image/png' })], '')
-    ).rejects.toThrow(/Failed to check folder existence/);
+    await act(async () => {
+      await props.onSaveOffline([new File(['a'], 'a.png', { type: 'image/png' })], '');
+    });
+    expect(screen.getByText(/Failed to check folder existence/)).toBeInTheDocument();
 
     expect(consoleErrorSpy).toHaveBeenCalledWith(
       expect.stringMatching(/AppLog Error-Write fehlgeschlagen/),
@@ -1355,6 +1365,102 @@ describe("TeamsList component", () => {
 
     expect(events.indexOf('postMessage')).toBeGreaterThanOrEqual(0);
     expect(events.indexOf('successLog')).toBeGreaterThan(events.indexOf('postMessage'));
+  });
+
+  test.each([
+    { enabled: false, source: 'fr', text: 'Bonjour', failure: false },
+    { enabled: true, source: 'fr', text: 'Bonjour', failure: false },
+    { enabled: true, source: 'de', text: 'Hallo', failure: false },
+    { enabled: true, source: 'fr', text: '', failure: false },
+    { enabled: true, source: 'fr', text: 'Bonjour', failure: true },
+  ])('opt-in translation handles $enabled / $source / failure $failure / text "$text"', async ({ enabled, source, text, failure }) => {
+    const dbModule = require('../db');
+    dbModule.db.posts.toArray.mockResolvedValue([]);
+    dbModule.db.posts.add.mockResolvedValue(200);
+    dbModule.db.images.where.mockReturnValue({ equals: () => ({
+      toArray: async (): Promise<Array<{ file: File }>> => [], delete: async (): Promise<void> => {},
+    }) });
+    (msal.useMsal as jest.Mock).mockReturnValue({
+      instance: { acquireTokenSilent: jest.fn().mockResolvedValue({ accessToken: 'graph-token' }) }, accounts: [{}],
+    });
+    (msal.useAccount as jest.Mock).mockReturnValue({ username: 'user@test' });
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => ({
+      ok: true,
+      json: async () => url.includes('/sites/root') ? { id: 'site' } :
+        { value: url.includes('/me/joinedTeams') ? teams : [] },
+    }));
+    (postMessageToChannel as jest.Mock).mockResolvedValue(undefined);
+    const translation = { sourceLanguage: source, germanText: source === 'de' ? null : 'Hallo' };
+    if (failure) (translateToGerman as jest.Mock).mockRejectedValue(new Error('Translation failed'));
+    else (translateToGerman as jest.Mock).mockResolvedValue(translation);
+    render(<TeamsList />);
+    const input = await screen.findByLabelText(/Teams suchen/);
+    await userEvent.type(input, 'Team One');
+    await userEvent.keyboard('{ArrowDown}{Enter}');
+    const checkbox = await screen.findByRole('checkbox', { name: 'Text ins Deutsche übersetzen' });
+    expect(checkbox).not.toBeChecked();
+    if (enabled) await userEvent.click(checkbox);
+    let props = (global as any).__lastChannelsListProps;
+    await act(async () => {
+      props.onChannelSelect({ id: 'c1', displayName: 'General' });
+      props.onCustomTextChange(text);
+    });
+    props = (global as any).__lastChannelsListProps;
+    await act(async () => {
+      await props.onSaveOffline(text ? [] : [new File(['file'], 'file.pdf', { type: 'application/pdf' })], '');
+    });
+    expect(dbModule.db.posts.add).toHaveBeenCalledWith(expect.objectContaining({ translateToGerman: enabled, text }));
+    if (enabled && text) {
+      expect(translateToGerman).toHaveBeenCalledTimes(1);
+    } else {
+      expect(translateToGerman).not.toHaveBeenCalled();
+    }
+    if (failure) {
+      expect(postMessageToChannel).not.toHaveBeenCalled();
+      expect(dbModule.db.posts.delete).not.toHaveBeenCalledWith(200);
+      expect(screen.getByRole('button', { name: /Gespeicherte Beiträge erneut senden/ })).toBeInTheDocument();
+    } else {
+      expect(postMessageToChannel).toHaveBeenCalledWith('graph-token', 't1', 'c1', text, [], [], [],
+        expect.objectContaining(enabled && text ? { translation } : { correlationId: expect.any(String) }));
+    }
+  });
+
+  test('cached opt-in posts translate during sync and retain failures for retry', async () => {
+    const dbModule = require('../db');
+    dbModule.db.posts.toArray.mockResolvedValue([{
+      id: 300, teamId: 't1', channelId: 'c1', channelDisplayName: 'General', text: 'Bonjour',
+      imageUrls: [], timestamp: 1, translateToGerman: true,
+    }]);
+    (msal.useMsal as jest.Mock).mockReturnValue({
+      instance: { acquireTokenSilent: jest.fn().mockResolvedValue({ accessToken: 'graph-token' }) }, accounts: [{}],
+    });
+    (msal.useAccount as jest.Mock).mockReturnValue({ username: 'user@test' });
+    dbModule.db.images.where.mockReturnValue({ equals: () => ({
+      toArray: async (): Promise<Array<{ file: File }>> => [], delete: async (): Promise<void> => {},
+    }) });
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => ({
+      ok: true, json: async () => url.includes('/sites/root') ? { id: 'site' } : { value: [] as unknown[] },
+    }));
+    (translateToGerman as jest.Mock).mockRejectedValue(new Error('Translation failed'));
+    render(<TeamsList />);
+    expect(await screen.findByRole('button', { name: /Gespeicherte Beiträge erneut senden \(1\)/ })).toBeInTheDocument();
+    await waitFor(() => expect(translateToGerman).toHaveBeenCalledTimes(1));
+    expect(postMessageToChannel).not.toHaveBeenCalled();
+    expect(dbModule.db.posts.delete).not.toHaveBeenCalledWith(300);
+    await screen.findByText('Translation failed');
+    const translation = { sourceLanguage: 'fr', germanText: 'Hallo' };
+    (translateToGerman as jest.Mock).mockResolvedValue(translation);
+    (postMessageToChannel as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('Rejected by Teams'), {
+      name: 'MessagePostRejectedError',
+    })).mockResolvedValue(undefined);
+    await userEvent.click(screen.getByRole('button', { name: /Gespeicherte Beiträge erneut senden/ }));
+    await screen.findByText('Rejected by Teams');
+    expect(translateToGerman).toHaveBeenCalledTimes(2);
+    expect(dbModule.db.posts.update).toHaveBeenCalledWith(300, { translation });
+    await userEvent.click(screen.getByRole('button', { name: /Gespeicherte Beiträge erneut senden/ }));
+    await waitFor(() => expect(dbModule.db.posts.delete).toHaveBeenCalledWith(300));
+    expect(translateToGerman).toHaveBeenCalledTimes(2);
+    expect(postMessageToChannel).toHaveBeenCalledTimes(2);
   });
 
 });

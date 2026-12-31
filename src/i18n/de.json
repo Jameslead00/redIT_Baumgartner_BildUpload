@@ -35,6 +35,16 @@
     "fetchTeamsFailure": "Teams konnten nicht geladen werden",
     "qualityTeamCheckbox": "Auch im Qualitätsmangel-Team posten"
   },
+  "translation": {
+    "checkbox": "Text ins Deutsche übersetzen",
+    "hint": "Optional: Original und KI-Übersetzung erscheinen im Teams-Beitrag. Offline wird beim Synchronisieren übersetzt.",
+    "working": "Text wird ins Deutsche übersetzt...",
+    "failed": "Übersetzung fehlgeschlagen. Der Beitrag bleibt gespeichert. Bitte Anmeldung prüfen und erneut versuchen.",
+    "retry": "Gespeicherte Beiträge erneut senden ({{count}})",
+    "syncFailed": "{{count}} Beitrag/Beiträge konnten nicht gesendet werden und bleiben gespeichert.",
+    "savedForRetry": "Beitrag gespeichert, aber nicht gesendet. Bitte erneut versuchen.",
+    "unknownDelivery": "Der Beitrag wurde möglicherweise bereits gesendet. Bitte in Teams prüfen, bevor er erneut erstellt wird."
+  },
   "channels": {
     "selectChannel": "Kanal auswählen",
     "loadingChannels": "Kanäle werden geladen...",

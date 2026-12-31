@@ -1,5 +1,9 @@
 // src/setupTests.ts
 import '@testing-library/jest-dom';
+import { TextEncoder, TextDecoder } from 'util';
+
+Object.defineProperty(globalThis, 'TextEncoder', { configurable: true, value: TextEncoder });
+Object.defineProperty(globalThis, 'TextDecoder', { configurable: true, value: TextDecoder });
 
 // Initialize i18n for tests with German as default language
 import i18n from 'i18next';
@@ -24,10 +28,11 @@ if (!(global as any).fetch) {
 
 // Mock URL.createObjectURL
 if (!(global as any).URL?.createObjectURL) {
-  (global as any).URL = {
-    ...(global as any).URL,
-    createObjectURL: jest.fn(() => 'blob:mock'),
-  };
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: jest.fn(() => 'blob:mock'),
+  });
 }
 
 // Simple Image Mock – triggers onload
@@ -45,7 +50,7 @@ class MockImage {
     return {
       drawImage: jest.fn(),
       fillRect: jest.fn(),
-      getImageData: jest.fn(() => ({ data: [] })),
+      getImageData: jest.fn(() => ({ data: [] as number[] })),
       putImageData: jest.fn(),
     };
   };

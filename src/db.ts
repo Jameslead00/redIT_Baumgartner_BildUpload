@@ -1,4 +1,5 @@
 import Dexie from 'dexie';
+import type { GermanTranslation } from './utils/translation';
 
 export interface Team {
     id: string;
@@ -41,6 +42,9 @@ export interface OfflinePost {
     mentions?: DBMentionUser[];
     subFolder?: string; // Added subFolder field
     alsoPostToQualityTeam?: boolean;
+    translateToGerman?: boolean;
+    translation?: GermanTranslation;
+    deliveryState?: 'sending' | 'sent';
 }
 
 export class OfflineDB extends Dexie {

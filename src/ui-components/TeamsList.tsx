@@ -2,7 +2,8 @@ import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useMsal, useAccount } from "@azure/msal-react";
 import { InteractionRequiredAuthError } from "@azure/msal-browser";
 import { loginRequest } from "../authConfig";
-import { db, Team, Channel, SubFolder } from '../db'; // Import SubFolder
+import { db, Team, Channel, SubFolder, OfflinePost } from '../db'; // Import SubFolder
+import { translateToGerman } from '../utils/translation';
 import { logToSharePoint } from "../utils/Logger";
 import ChannelsList from "./ChannelsList";
 import { postMessageToChannel, MentionUser, postMessageToQualityTeamMirror, QUALITY_TEAM_ID, shouldMirrorToQualityTeam } from "./PostMessage"; // MentionUser importieren
@@ -24,10 +25,14 @@ const TeamsList: React.FC = () => {
     const [customText, setCustomText] = useState<string>("");
     const [imageUrls, setImageUrls] = useState<string[]>([]);
     const [alsoPostToQualityTeam, setAlsoPostToQualityTeam] = useState<boolean>(false);
+    const [translationEnabled, setTranslationEnabled] = useState(false);
+    const [translating, setTranslating] = useState(false);
+    const [syncError, setSyncError] = useState<string | null>(null);
+    const [snackbarSeverity, setSnackbarSeverity] = useState<'success' | 'warning'>('success');
     const [posting, setPosting] = useState<boolean>(false);
     const [favorites, setFavorites] = useState<Set<string>>(new Set());
     const [isOnline, setIsOnline] = useState(navigator.onLine);
-    const [offlinePosts, setOfflinePosts] = useState<any[]>([]);
+    const [offlinePosts, setOfflinePosts] = useState<OfflinePost[]>([]);
     const [cachedFavorites, setCachedFavorites] = useState<any[]>([]);
     const [uploadedFiles, setUploadedFiles] = useState<File[]>([]);
     const [cachedAllTeams, setCachedAllTeams] = useState<any[]>([]);  // Neuer State für alle gecachten Teams
@@ -42,6 +47,8 @@ const TeamsList: React.FC = () => {
 
     // Ref, um zu verhindern, dass Sync mehrmals läuft
     const hasSyncedRef = useRef(false);
+    const syncingPosts = useRef(new Set<number>());
+    const syncingBatch = useRef(false);
 
     const createCorrelationId = (): string => {
         if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -622,6 +629,7 @@ const TeamsList: React.FC = () => {
         setCustomText("");
         setImageUrls([]);
         setAlsoPostToQualityTeam(false);
+        setTranslationEnabled(false);
         setUploadedFiles([]);
         setSelectedMentions([]); // Reset Mentions
     };
@@ -643,14 +651,33 @@ const TeamsList: React.FC = () => {
 
     // Füge syncPost Funktion hinzu (falls nicht vorhanden)
     // ÄNDERUNG: Callback Signatur angepasst
-    const syncPost = async (post: any, onProgress?: (current: number, total: number) => void) => {
+    const syncPost = async (post: OfflinePost, onProgress?: (current: number, total: number) => void) => {
         if (!account || !isOnline) return;
+        if (post.id === undefined) throw new Error('Saved post ID is missing');
+        if (syncingPosts.current.has(post.id)) throw new Error('Post is already being synchronized');
+        syncingPosts.current.add(post.id);
         setPosting(true);
         const correlationId = createCorrelationId();
         let folderPath = '';
         let accessTokenForErrorLog: string | null = null;
         let currentStep = 'init';
         try {
+            if (post.deliveryState === 'sending') throw new Error(t('translation.unknownDelivery'));
+            if (post.deliveryState === 'sent') {
+                await db.images.where('postId').equals(post.id).delete();
+                await db.posts.delete(post.id);
+                return;
+            }
+            if (post.translateToGerman && post.text.trim() && !post.translation) {
+                currentStep = 'translate';
+                setTranslating(true);
+                try {
+                    post.translation = await translateToGerman(instance, account, post.text);
+                    await db.posts.update(post.id, { translation: post.translation });
+                } finally {
+                    setTranslating(false);
+                }
+            }
             console.log(`[${correlationId}] Starte Sync für Post:`, post.id);
             const request = { ...loginRequest, account };
             const response = await instance.acquireTokenSilent(request);
@@ -763,8 +790,17 @@ const TeamsList: React.FC = () => {
                 uploadedUrls, 
                 files, 
                 mentions,
-                { correlationId }
+                {
+                    correlationId,
+                    ...(post.translation ? { translation: post.translation } : {}),
+                    onBeforeSend: async () => {
+                        await db.posts.update(post.id, { deliveryState: 'sending' });
+                        post.deliveryState = 'sending';
+                    },
+                }
             );
+            post.deliveryState = 'sent';
+            await db.posts.update(post.id, { deliveryState: 'sent' });
 
             if (shouldMirrorToQualityTeam(post.teamId, post.alsoPostToQualityTeam)) {
                 try {
@@ -774,7 +810,7 @@ const TeamsList: React.FC = () => {
                         uploadedUrls,
                         files,
                         mentions,
-                        { correlationId, teamId: QUALITY_TEAM_ID }
+                        { correlationId, teamId: QUALITY_TEAM_ID, ...(post.translation ? { translation: post.translation } : {}) }
                     );
                 } catch (mirrorError) {
                     console.error(`[${correlationId}] Quality-team mirror failed but primary post succeeded:`, mirrorError);
@@ -804,11 +840,15 @@ const TeamsList: React.FC = () => {
                 console.error(`[${correlationId}] Logging-Fehler nach erfolgreichem Post:`, successLogResult.status, successLogResult.body);
             }
             
-            await db.posts.delete(post.id);
             await db.images.where('postId').equals(post.id).delete();
+            await db.posts.delete(post.id);
             console.log(`[${correlationId}] Post synced und gelöscht`);
         } catch (err) {
             const graphErr = isGraphOperationError(err) ? err : null;
+            if (post.deliveryState === 'sending' && err instanceof Error && err.name === 'MessagePostRejectedError') {
+                post.deliveryState = undefined;
+                await db.posts.update(post.id, { deliveryState: undefined });
+            }
             console.error(`[${correlationId}] Sync-Fehler für Post ${post.id}:`, err);
 
             if (accessTokenForErrorLog) {
@@ -841,7 +881,8 @@ const TeamsList: React.FC = () => {
 
             throw err;
         } finally {
-            setPosting(false);
+            syncingPosts.current.delete(post.id);
+            if (!syncingBatch.current) setPosting(false);
         }
     };
 
@@ -859,6 +900,7 @@ const TeamsList: React.FC = () => {
             mentions: selectedMentions, // Mentions speichern
             subFolder: subFolder, // Subfolder speichern
             alsoPostToQualityTeam,
+            translateToGerman: translationEnabled,
         };
         const postId = await db.posts.add(post);
         if (files && files.length > 0) {
@@ -866,24 +908,35 @@ const TeamsList: React.FC = () => {
                 await db.images.add({ postId, file });
             }
         }
-        const newPost = { ...post, id: postId };
+        const newPost: OfflinePost = { ...post, id: postId };
 
         // Wenn Online, sync sofort — OHNE den offlinePosts State zu aktualisieren,
         // damit der Auto-Sync useEffect nicht nochmal denselben Post synct.
         const uploaded = isOnline && account;
+        let failed = false;
         if (uploaded) {
-            await syncPost(newPost, onProgress);
+            try {
+                await syncPost(newPost, onProgress);
+                setSyncError(null);
+            } catch (err) {
+                failed = true;
+                hasSyncedRef.current = true;
+                setOfflinePosts(current => [...current, newPost]);
+                setSyncError(err instanceof Error ? err.message : t('translation.savedForRetry'));
+            }
         } else {
             // Offline: zum State hinzufügen, damit Auto-Sync greift wenn wieder online
-            setOfflinePosts([...offlinePosts, newPost]);
+            setOfflinePosts(current => [...current, newPost]);
         }
         // Feedback via Snackbar anstatt alert
-        setSnackbarMessage(t(uploaded ? 'teams.imagesSavedAndUploaded' : 'teams.imagesSavedOffline', { count: files?.length || 0 }));
+        setSnackbarSeverity(failed ? 'warning' : 'success');
+        setSnackbarMessage(t(failed ? 'translation.savedForRetry' : uploaded ? 'teams.imagesSavedAndUploaded' : 'teams.imagesSavedOffline', { count: files?.length || 0 }));
         setSnackbarOpen(true);
         // Reset alles
         setCustomText('');
         setImageUrls([]);
         setAlsoPostToQualityTeam(false);
+        setTranslationEnabled(false);
         setSelectedChannel(null);
         setSelectedTeam(null);
         setUploadSuccess(false);
@@ -891,120 +944,29 @@ const TeamsList: React.FC = () => {
     };
 
     const syncOfflinePosts = async () => {
-        if (!account || !isOnline || offlinePosts.length === 0) return;
+        if (!account || !isOnline || offlinePosts.length === 0 || syncingBatch.current) return;
+        syncingBatch.current = true;
         setPosting(true);
-        console.log('Starte automatische Sync für', offlinePosts.length, 'Posts');
+        setSyncError(null);
+        const failedPosts: OfflinePost[] = [];
+        let syncedCount = 0;
         for (const post of offlinePosts) {
             try {
-                const correlationId = createCorrelationId();
-                console.log(`[${correlationId}] Sync Post:`, post.id);
-                const request = { ...loginRequest, account };
-                const response = await instance.acquireTokenSilent(request);
-                const accessToken = response.accessToken;
-
-                // Bilder aus Dexie laden
-                const images = await db.images.where('postId').equals(post.id).toArray();
-                const files = images.map(img => img.file);
-
-                // HINWEIS: encodeFilesToBase64 entfernt
-
-                // Ordner und Site-ID prüfen
-                const siteResponse = await fetch(`https://graph.microsoft.com/v1.0/groups/${post.teamId}/sites/root`, {
-                    headers: { Authorization: `Bearer ${accessToken}` },
-                });
-                const siteData = await siteResponse.json();
-                const siteId = siteData.id;
-                console.log(`[${correlationId}] Site ID:`, siteId);
-
-                // Bestimme den Ordner-Pfad
-                let folderPath = getFolderPath(post.channelDisplayName);
-                // NEW: Append Subfolder if exists
-                if (post.subFolder) {
-                    folderPath = `${folderPath}/${post.subFolder}`;
-                }
-                console.log(`[${correlationId}] Verwende Ordner-Pfad:`, folderPath);
-
-                // Ordner prüfen/erstellen
-                const folderExists = await checkFolderExists(accessToken, siteId, folderPath, {
-                    correlationId,
-                    teamId: post.teamId,
-                    channelId: post.channelId,
-                    channelDisplayName: post.channelDisplayName,
-                });
-                if (!folderExists) {
-                    await createFolder(accessToken, siteId, folderPath, {
-                        correlationId,
-                        teamId: post.teamId,
-                        channelId: post.channelId,
-                        channelDisplayName: post.channelDisplayName,
-                    });
-                }
-
-                // Hochladen
-                const uploadedUrls: string[] = [];
-                for (const img of images) {
-                    console.log(`[${correlationId}] Lade Bild hoch:`, img.file.name);
-                    let url: string;
-                    if (img.file.size > 4 * 1024 * 1024) {
-                        url = await uploadLargeFile(accessToken, siteId, img.file, folderPath, {
-                            correlationId,
-                            teamId: post.teamId,
-                            channelId: post.channelId,
-                            channelDisplayName: post.channelDisplayName,
-                        });
-                    } else {
-                        url = await uploadSmallFile(accessToken, siteId, img.file, folderPath, {
-                            correlationId,
-                            teamId: post.teamId,
-                            channelId: post.channelId,
-                            channelDisplayName: post.channelDisplayName,
-                        });
-                    }
-                    console.log(`[${correlationId}] Hochgeladene URL:`, url);
-                    uploadedUrls.push(url);
-                }
-
-                // HIER: Mentions aus dem Post-Objekt holen
-                const mentions = post.mentions || [];
-
-                // Posten - Jetzt mit files UND mentions
-                await postMessageToChannel(
-                    accessToken, 
-                    post.teamId, 
-                    post.channelId, 
-                    post.text, 
-                    uploadedUrls, 
-                    files, 
-                    mentions,
-                    { correlationId }
-                );
-
-                if (shouldMirrorToQualityTeam(post.teamId, post.alsoPostToQualityTeam)) {
-                    try {
-                        await postMessageToQualityTeamMirror(
-                            accessToken,
-                            post.text,
-                            uploadedUrls,
-                            files,
-                            mentions,
-                            { correlationId, teamId: QUALITY_TEAM_ID }
-                        );
-                    } catch (mirrorError) {
-                        console.error(`[${correlationId}] Quality-team mirror failed during offline sync:`, mirrorError);
-                    }
-                }
-                
-                await db.posts.delete(post.id);
-                await db.images.where('postId').equals(post.id).delete();
-                console.log(`[${correlationId}] Post synced und gelöscht`);
+                await syncPost(post);
+                syncedCount += 1;
             } catch (err) {
                 console.error('Sync-Fehler für Post', post.id, ':', err);
+                failedPosts.push(post);
+                setSyncError(err instanceof Error ? err.message : t('translation.savedForRetry'));
             }
         }
-        setOfflinePosts([]);
+        const processedIds = new Set(offlinePosts.map(post => post.id));
+        setOfflinePosts(current => [...current.filter(post => !processedIds.has(post.id)), ...failedPosts]);
+        syncingBatch.current = false;
         setPosting(false);
-        // Feedback via Snackbar anstatt alert
-        setSnackbarMessage(t('teams.cachedPostsSynced', { count: offlinePosts.length }));
+        setSnackbarSeverity(failedPosts.length ? 'warning' : 'success');
+        setSnackbarMessage(t(failedPosts.length ? 'translation.syncFailed' : 'teams.cachedPostsSynced',
+            { count: failedPosts.length || syncedCount }));
         setSnackbarOpen(true);
     };
 
@@ -1017,6 +979,13 @@ const TeamsList: React.FC = () => {
 
     return (
         <Box sx={{ mt: 3 }}>
+            {syncError && <Alert severity="error" sx={{ mb: 2 }}>{syncError}</Alert>}
+            {translating && <Typography role="status">{t('translation.working')}</Typography>}
+            {isOnline && account && offlinePosts.length > 0 && (
+                <Button disabled={posting} onClick={syncOfflinePosts}>
+                    {t('translation.retry', { count: offlinePosts.length })}
+                </Button>
+            )}
             {/* Offline-Hinweis */}
             {(!isOnline || !account) && (
                 <Alert severity="warning" sx={{ mb: 2 }}>
@@ -1045,6 +1014,12 @@ const TeamsList: React.FC = () => {
             />
             {selectedTeam && (
                 <>
+                    <FormControlLabel
+                        control={<Checkbox checked={translationEnabled} disabled={posting}
+                            onChange={event => setTranslationEnabled(event.target.checked)} />}
+                        label={t('translation.checkbox')}
+                    />
+                    <Typography variant="body2" color="text.secondary">{t('translation.hint')}</Typography>
                     <FormControlLabel
                         control={
                             <Checkbox
@@ -1109,7 +1084,7 @@ const TeamsList: React.FC = () => {
 
             {/* Snackbar für Feedback */}
             <Snackbar open={snackbarOpen} autoHideDuration={6000} onClose={() => setSnackbarOpen(false)}>
-                <Alert onClose={() => setSnackbarOpen(false)} severity="success" sx={{ width: '100%' }}>
+                <Alert onClose={() => setSnackbarOpen(false)} severity={snackbarSeverity} sx={{ width: '100%' }}>
                     {snackbarMessage}
                 </Alert>
             </Snackbar>

@@ -1,0 +1,8 @@
+{
+  "name": "bild-upload-api",
+  "version": "1.0.0",
+  "private": true,
+  "engines": { "node": "22.x" },
+  "scripts": { "test": "node --test test/*.test.js" },
+  "dependencies": { "jose": "^5.10.0" }
+}

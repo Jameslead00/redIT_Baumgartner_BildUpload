@@ -26,13 +26,15 @@ jest.mock('../ui-components/SignInSignOutButton', () => ({
 
 describe('Small UI components', () => {
   test('ErrorComponent displays error code', () => {
-    render(<ErrorComponent error={{ errorMessage: 'x', errorCode: 'E1' } as any} />);
+    render(<ErrorComponent error={{ errorMessage: 'x', errorCode: 'E1' } as any}
+      login={jest.fn()} acquireToken={jest.fn()} result={null} />);
     expect(screen.getByText(/Ein Fehler ist aufgetreten/i)).toBeInTheDocument();
     expect(screen.getByText(/E1/)).toBeInTheDocument();
   });
 
   test('ErrorComponent shows unknown if undefined', () => {
-    render(<ErrorComponent error={undefined as any} />);
+    render(<ErrorComponent error={undefined as any}
+      login={jest.fn()} acquireToken={jest.fn()} result={null} />);
     expect(screen.getByText(/Unbekannter Fehler/i)).toBeInTheDocument();
   });
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import i18n from '../i18n/i18n';
+import type { GermanTranslation } from '../utils/translation';
 
 // Teams/Graph message payloads with hostedContents fail well below unlimited sizes.
 // Keep a conservative safety margin, but large enough that normal image previews still render.
@@ -168,7 +169,7 @@ export const postMessageToQualityTeamMirror = async (
     imageUrls: string[] = [],
     files: File[] = [],
     mentions: MentionUser[] = [],
-    options?: { correlationId?: string; teamId?: string }
+    options?: { correlationId?: string; teamId?: string; translation?: GermanTranslation }
 ): Promise<void> => {
     const correlationId = options?.correlationId || 'no-correlation';
     const teamId = options?.teamId || QUALITY_TEAM_ID;
@@ -241,7 +242,8 @@ export const postMessageToQualityTeamMirror = async (
             [...fileEntries, candidateEntry],
             mentionEntities,
             mentionsHtml,
-            omittedImageCount
+            omittedImageCount,
+            options?.translation
         );
 
         if (getPayloadSize(tentativePayload) <= MAX_MESSAGE_PAYLOAD_BYTES) {
@@ -256,9 +258,11 @@ export const postMessageToQualityTeamMirror = async (
         fileEntries,
         mentionEntities,
         mentionsHtml,
-        omittedImageCount
+        omittedImageCount,
+        options?.translation
     );
 
+    if (getPayloadSize(payload) > MAX_MESSAGE_PAYLOAD_BYTES) throw new Error('Teams message is too large');
     const response = await fetch(`https://graph.microsoft.com/v1.0/teams/${teamId}/channels/${generalChannel.id}/messages`, {
         method: 'POST',
         headers: {
@@ -326,7 +330,8 @@ const buildMessagePayload = (
         };
     }>,
     mentionsHtml: string,
-    omittedImageCount: number
+    omittedImageCount: number,
+    translation?: GermanTranslation
 ) => {
     const filesHtml = fileEntries.length > 0 ? fileEntries.map((entry, index) => {
         if (entry.hostedContent) {
@@ -352,9 +357,19 @@ const buildMessagePayload = (
             </div>`;
     }).join('') : '';
 
-    const textContent = mentionsHtml
+    const originalContent = mentionsHtml
         ? `<p>${mentionsHtml} ${escapeHtml(customText || "")}</p>`
         : `<p style="font-size: 14px; font-weight: bold; margin-bottom: 12px;">${escapeHtml(customText || (i18n as any).t('postMessage.newFilesUploaded'))}</p>`;
+    const translated = translation?.sourceLanguage !== 'de' && translation?.germanText;
+    const plainHtml = (text: string) => escapeHtml(text).replace(/\r\n|\r|\n/g, '<br>');
+    const textContent = translated
+        ? `${mentionsHtml ? `<p>${mentionsHtml}</p>` : ''}
+           <p><strong>Original (${escapeHtml(translation.sourceLanguage)})</strong></p>
+           <p>${plainHtml(customText)}</p>
+           <p><strong>Deutsch (KI-Übersetzung)</strong></p>
+           <p>${plainHtml(translated)}</p>
+           <p><em>Automatisch mit KI übersetzt. Die Übersetzung kann Fehler enthalten. Maßgeblich ist der Originaltext.</em></p>`
+        : originalContent;
 
     const omittedImagesHtml = omittedImageCount > 0
         ? `<p style="margin: 12px 0 16px; font-size: 13px; color: #6b7280;">${escapeHtml((i18n as any).t('postMessage.inlineImageLimitNotice', { count: omittedImageCount }))}</p>`
@@ -382,6 +397,12 @@ const buildMessagePayload = (
 
 const getPayloadSize = (payload: unknown): number => new Blob([JSON.stringify(payload)]).size;
 
+const rejectedMessage = (message: string): Error => {
+    const error = new Error(message);
+    error.name = 'MessagePostRejectedError';
+    return error;
+};
+
 export const postMessageToChannel = async (
     accessToken: string,
     teamId: string,
@@ -390,7 +411,7 @@ export const postMessageToChannel = async (
     imageUrls?: string[],
     files?: File[],
     mentions: MentionUser[] = [],
-    options?: { correlationId?: string }
+    options?: { correlationId?: string; translation?: GermanTranslation; onBeforeSend?: () => Promise<void> }
 ): Promise<void> => {
     const correlationId = options?.correlationId || 'no-correlation';
     const validMentions = mentions.filter(u => u.id && u.displayName);
@@ -446,7 +467,8 @@ export const postMessageToChannel = async (
                 [...fileEntries, candidateEntry],
                 mentionEntities,
                 mentionsHtml,
-                omittedImageCount
+                omittedImageCount,
+                options?.translation
             );
 
             if (getPayloadSize(tentativePayload) <= MAX_MESSAGE_PAYLOAD_BYTES) {
@@ -462,9 +484,12 @@ export const postMessageToChannel = async (
         fileEntries,
         mentionEntities,
         mentionsHtml,
-        omittedImageCount
+        omittedImageCount,
+        options?.translation
     );
 
+    if (getPayloadSize(messagePayload) > MAX_MESSAGE_PAYLOAD_BYTES) throw rejectedMessage('Teams message is too large');
+    await options?.onBeforeSend?.();
     const messageResponse = await fetch(`https://graph.microsoft.com/v1.0/teams/${teamId}/channels/${channelId}/messages`, {
         method: "POST",
         headers: {
@@ -476,6 +501,8 @@ export const postMessageToChannel = async (
     
     if (!messageResponse.ok) {
         const responseText = await messageResponse.text();
-        throw new Error(`[${correlationId}] Failed to post message to channel: ${messageResponse.status} ${responseText}`);
+        const message = `[${correlationId}] Failed to post message to channel: ${messageResponse.status} ${responseText}`;
+        if (messageResponse.status >= 500) throw new Error(message);
+        throw rejectedMessage(message);
     }
 };

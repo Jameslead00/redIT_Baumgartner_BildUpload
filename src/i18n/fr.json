@@ -35,6 +35,16 @@
     "fetchTeamsFailure": "Impossible de charger les teams",
     "qualityTeamCheckbox": "Publier aussi dans l'équipe Qualité / Performance"
   },
+  "translation": {
+    "checkbox": "Traduire le texte en allemand",
+    "hint": "Optionnel : le texte original et la traduction IA figurent dans la publication Teams. Hors ligne, la traduction se fait lors de la synchronisation.",
+    "working": "Traduction du texte en allemand...",
+    "failed": "Échec de la traduction. La publication reste enregistrée. Vérifiez la connexion et réessayez.",
+    "retry": "Réessayer les publications enregistrées ({{count}})",
+    "syncFailed": "{{count}} publication(s) n'ont pas été envoyée(s) et restent enregistrée(s).",
+    "savedForRetry": "Publication enregistrée, mais non envoyée. Veuillez réessayer.",
+    "unknownDelivery": "La publication a peut-être déjà été envoyée. Vérifiez dans Teams avant de la recréer."
+  },
   "channels": {
     "selectChannel": "Sélectionner un canal",
     "loadingChannels": "Chargement des canaux...",

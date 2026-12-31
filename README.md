@@ -8,6 +8,7 @@ Eine moderne, responsive Web-App zur einfachen Erstellung von Posts in Microsoft
 * Unterordner-Auswahl: Optionales Auswählen eines Unterordners im "Bilder"-Verzeichnis für gezielte Uploads. (Hinweis: Der Ordner "Bilder" und die entsprechenden Unterordner müssen bereits im Kanal existieren).
 * Post-Erstellung: Erstellen von Posts mit Text und bis zu 4 Bildern in ausgewählten Kanälen (weitere Bilder werden hochgeladen, aber nicht im Post angezeigt).
 * Qualitätsmangel-Mirror: Optionales zusätzliches Posten im General-Kanal des Qualitätsmangel-Teams, ohne die Dateien erneut zu uploaden. Der Spiegel-Post verwendet dieselbe Darstellung wie der normale Post und verweist auf das Original im ursprünglichen Team.
+* Optionale KI-Übersetzung: Die standardmässig deaktivierte Checkbox „Text ins Deutsche übersetzen“ ergänzt Originaltext, deutsche Übersetzung und KI-Hinweis im Teams-Beitrag. Azure erkennt die Ausgangssprache automatisch. Bei deutschem Original oder Beiträgen ohne Text wird keine zusätzliche Übersetzung angezeigt. Die Auswahl bleibt bei Offline-Beiträgen erhalten.
 * Offline-Modus: Vollständige Vorbereitung von Posts offline, lokale Speicherung mit Dexie, halbautomatische Synchronisation bei Wiederverbindung.
 * Caching: Teams und Kanäle werden für Favoriten gecached, um Offline-Zugang zu ermöglichen. Erfolgreich hochgeladene Posts werden automatisch aus dem Cache entfernt.
 * Service Worker: Caching für PWA-ähnliche Erfahrung.
@@ -70,6 +71,54 @@ Eine moderne, responsive Web-App zur einfachen Erstellung von Posts in Microsoft
 * Hinweise: App zeigt Warnungen für Offline-Status und erfordert Text für Offline-Speicherung.
 
 ## Deployment
+### Translation API
+
+The managed Azure Function in `api/` is deployed alongside the production Static
+Web App. It uses Node.js 22 and Translator's standard text translation API v3.
+No separate Function App is required. Do not place Translator keys in frontend
+variables or commit local credentials.
+
+Configure these **backend** environment variables in the Static Web App:
+
+| Variable | Value |
+| --- | --- |
+| `TRANSLATOR_ENDPOINT` | Approved Translator base endpoint; for Swiss processing use the resource-specific `https://<resource>.cognitiveservices.azure.com/translator/text/v3.0` endpoint |
+| `TRANSLATOR_REGION` | Resource region, e.g. `switzerlandnorth` |
+| `TRANSLATOR_KEY` | Translator key, stored only server-side |
+| `ENTRA_TENANT_ID` | Existing app registration's tenant ID |
+| `ENTRA_CLIENT_ID` | Existing frontend app registration's client ID |
+| `ENTRA_API_URI` | Optional; defaults to `api://<ENTRA_CLIENT_ID>`. Set if the existing Application ID URI differs |
+
+Expose the delegated scope `Translation.Use` on the existing Entra registration
+and arrange administrator consent for the frontend to request it. The frontend
+requests this scope separately from Graph scopes. If the Application ID URI is
+not the default, set the **frontend build variable**
+`REACT_APP_TRANSLATION_API_URI` to that URI too.
+
+The Function validates JWT signature, tenant, issuer, audience, expiry, scope,
+and caller client ID itself. Its Functions `authLevel: anonymous` does not mean
+unauthenticated translation is allowed. MSAL sign-in is independent of Static
+Web Apps' `/.auth` sign-in, so an SWA `authenticated` route rule is not a
+replacement for this token validation.
+
+Requests send only the original text, limited to 10,000 characters, to Azure.
+Unsupported languages, authentication errors and service failures keep drafts
+available via the retry button. Translations are cached with the draft. If
+Teams delivery is uncertain after a network failure, the app stops automatic
+reposting and asks the author to check Teams. The quality-team mirror reuses
+the translation and retains its existing best-effort behavior.
+
+Run backend tests with `npm ci --prefix api && npm test --prefix api`.
+For local development, use the Azure Static Web Apps CLI with the frontend and
+`api/` folder, and put backend settings in an ignored `api/local.settings.json`
+file. Managed API routes are not hosted by the GitHub Pages PR deployment;
+use an Azure staging environment to test translations end to end.
+
+Before enabling production use, verify consent, approved processing region,
+and the endpoint configuration. Enable Application Insights without recording
+post text, and set cost alerts. API keys remain in managed Function settings;
+managed Functions do not support managed identity.
+
 **Azure Static Web Apps (empfohlen)**
 
 1. Erstelle eine Static Web App in Azure Portal.
